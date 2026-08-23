@@ -134,3 +134,232 @@ function findMatches(post) {
     }
   }
   const a =
+  if (!user && path !== '/our-light') return redirect(res, '/login');
+
+  if (path === '/home') {
+    const needs = posts.filter(p => p.type === 'need' && p.status === 'open').slice(-15).reverse();
+    const offers = posts.filter(p => p.type === 'offer' && p.status === 'open').slice(-15).reverse();
+    const card = p => {
+      const a = users.find(u => u.id === p.authorId);
+      return `<a href="/post/${p.id}" class="block border rounded-xl p-4 bg-white mb-3 hover:border-amber-300">
+<div class="text-xs uppercase font-medium ${p.type==='need'?'text-sky-700':'text-emerald-700'}">${p.type}</div>
+<p class="mt-1 text-sm">${esc(p.body.slice(0,140))}${p.body.length>140?'…':''}</p>
+<p class="mt-2 text-xs text-stone-500">${esc(a?.name||'Neighbor')} · ${esc(p.location||'')}</p></a>`;
+    };
+    return html(res, `<div class="flex justify-between items-center mb-6">
+<div><h1 class="text-xl font-semibold">Hi, ${esc(user.name)}</h1>
+<p class="text-sm text-stone-500">${esc(user.location)}</p></div>
+<div class="flex gap-2"><a href="/post/new" class="bg-amber-700 text-white px-4 py-2 rounded-lg text-sm">+ Post</a>
+<a href="/logout" class="text-sm text-stone-500 py-2">Log out</a></div></div>
+<h2 class="font-medium mb-2">Needs near me</h2>
+${needs.map(card).join('') || '<p class="text-sm text-stone-500 mb-6">No open needs yet.</p>'}
+<h2 class="font-medium mb-2 mt-6">Offers near me</h2>
+${offers.map(card).join('') || '<p class="text-sm text-stone-500">No open offers yet.</p>'}`);
+  }
+
+  if (path === '/post/new' && method === 'GET') {
+    return html(res, `<h1 class="text-xl font-semibold mb-6">What would you like to post?</h1>
+<div class="grid gap-4">
+<a href="/post/new/need" class="border-2 rounded-xl p-6 text-center hover:border-sky-400">
+<div class="font-medium">I Need Something</div>
+<p class="text-sm text-stone-500 mt-1">Ask for help, a ride, materials, or support</p></a>
+<a href="/post/new/offer" class="border-2 rounded-xl p-6 text-center hover:border-emerald-400">
+<div class="font-medium">I Can Offer Something</div>
+<p class="text-sm text-stone-500 mt-1">Share skills, materials, time, or resources</p></a>
+</div>`);
+  }
+
+  if ((path === '/post/new/need' || path === '/post/new/offer') && method === 'GET') {
+    const type = path.endsWith('need') ? 'need' : 'offer';
+    return html(res, `<h1 class="text-xl font-semibold mb-4">${type==='need'?'What do you need?':'What can you offer?'}</h1>
+<form method="POST" action="/post/new/${type}" class="space-y-3">
+<textarea name="body" required rows="5" class="w-full border rounded-lg px-3 py-2" placeholder="Describe it in everyday language…"></textarea>
+<label class="block text-sm">Urgency
+<select name="urgency" class="w-full border rounded-lg px-3 py-2 mt-1">
+<option value="whenever">Whenever</option>
+<option value="this_week">This week</option>
+<option value="soon">Soon</option>
+</select></label>
+<button class="bg-amber-700 text-white px-5 py-2.5 rounded-lg">Continue to Review</button>
+</form>`);
+  }
+
+  if ((path === '/post/new/need' || path === '/post/new/offer') && method === 'POST') {
+    const type = path.endsWith('need') ? 'need' : 'offer';
+    const b = await parseBody(req);
+    const a = analyze(b.body, type);
+    if (a.block) {
+      return html(res, `<div class="border border-red-200 bg-red-50 rounded-xl p-5">
+<h1 class="font-semibold text-red-800 mb-2">We can't publish this on The Table</h1>
+<p class="text-sm">${esc(a.note)}</p>
+<p class="text-sm mt-3">If you or someone else is in immediate danger, call <strong>911</strong>.</p>
+<a href="/home" class="inline-block mt-4 text-amber-800">← Home</a></div>`);
+    }
+    const draftId = uid();
+    posts.push({ id: draftId, authorId: user.id, type, body: b.body, location: user.location, urgency: b.urgency || 'whenever', category: a.category, safety: a.safety, safetyNote: a.note, status: 'draft', createdAt: now() });
+    const resHtml = (a.resources || []).map(r => `<li class="text-sm"><strong>${esc(r.name)}</strong> — ${esc(r.contact)}</li>`).join('');
+    return html(res, `<h1 class="text-xl font-semibold mb-4">Review before publishing</h1>
+<div class="border rounded-xl p-4 bg-white mb-4">
+<p class="text-xs uppercase text-stone-500 mb-1">Category</p>
+<p class="font-medium mb-3">${esc(a.category)}</p>
+<p class="text-sm whitespace-pre-wrap">${esc(b.body)}</p>
+${a.note ? `<p class="mt-3 text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-lg p-3">${esc(a.note)}</p>` : ''}
+${resHtml ? `<div class="mt-3"><p class="text-sm font-medium">Suggested local resources</p><ul class="mt-1 space-y-1 list-disc pl-5">${resHtml}</ul></div>` : ''}
+</div>
+<form method="POST" action="/post/${draftId}/publish">
+<button class="bg-amber-700 text-white px-5 py-2.5 rounded-lg">Publish</button>
+<a href="/home" class="ml-3 text-sm text-stone-500">Cancel</a>
+</form>`);
+  }
+
+  if (path.match(/^\/post\/[a-f0-9]+\/publish$/) && method === 'POST') {
+    const id = path.split('/')[2];
+    const post = posts.find(p => p.id === id && p.authorId === user.id);
+    if (!post) return redirect(res, '/home');
+    post.status = 'open';
+    const sugg = findMatches(post);
+    matches.push(...sugg);
+    return redirect(res, '/post/' + id);
+  }
+
+  if (path.match(/^\/post\/[a-f0-9]+$/) && method === 'GET') {
+    const id = path.split('/')[2];
+    const post = posts.find(p => p.id === id);
+    if (!post) return html(res, '<p>Post not found.</p>', 404);
+    const author = users.find(u => u.id === post.authorId);
+    const sugg = matches.filter(m => m.needId === post.id || m.offerId === post.id);
+    const isOwner = user && user.id === post.authorId;
+    let matchHtml = '';
+    if (sugg.length) {
+      matchHtml = '<h2 class="font-medium mt-6 mb-2">Possible matches</h2>' + sugg.map(m => {
+        if (m.resourceId) {
+          const r = resources.find(x => x.id === m.resourceId);
+          return `<div class="border rounded-xl p-3 mb-2 bg-white"><p class="font-medium text-sm">${esc(r?.name)}</p><p class="text-xs text-stone-500">${esc(m.reason)}</p><p class="text-xs mt-1">${esc(r?.contact)}</p></div>`;
+        }
+        const otherPost = posts.find(p => p.id === (post.type === 'need' ? m.offerId : m.needId));
+        const otherUser = users.find(u => u.id === otherPost?.authorId);
+        const conn = connections.find(c => c.needId === m.needId && c.offerId === m.offerId);
+        let action = '';
+        if (isOwner || (user && otherPost && user.id === otherPost.authorId)) {
+          if (!conn) {
+            action = `<form method="POST" action="/connect" class="mt-2"><input type="hidden" name="needId" value="${m.needId}"/><input type="hidden" name="offerId" value="${m.offerId}"/><button class="text-sm bg-amber-700 text-white px-3 py-1.5 rounded-lg">I'm interested</button></form>`;
+          } else if (conn.status === 'pending') {
+            const waiting = conn.interested.includes(user.id) && conn.interested.length < 2;
+            action = waiting
+              ? '<p class="text-xs text-stone-500 mt-2">Waiting for the other person…</p>'
+              : `<form method="POST" action="/connect/confirm" class="mt-2"><input type="hidden" name="connId" value="${conn.id}"/><button class="text-sm bg-emerald-700 text-white px-3 py-1.5 rounded-lg">Confirm connection</button></form>`;
+          } else if (conn.status === 'active') {
+            action = `<a href="/chat/${conn.id}" class="inline-block mt-2 text-sm text-amber-800 underline">Open conversation</a>`;
+          }
+        }
+        return `<div class="border rounded-xl p-3 mb-2 bg-white">
+<p class="text-sm">${esc(otherUser?.name || 'Neighbor')}: ${esc((otherPost?.body || '').slice(0,100))}…</p>
+<p class="text-xs text-stone-500 mt-1">${esc(m.reason)}</p>${action}</div>`;
+      }).join('');
+    }
+    let ownerActions = '';
+    if (isOwner && post.status === 'open') {
+      ownerActions = `<form method="POST" action="/post/${post.id}/met" class="mt-6"><button class="bg-amber-600 text-white px-5 py-2.5 rounded-lg">Mark as Met</button></form>`;
+    }
+    if (post.status === 'met') {
+      ownerActions = `<div class="mt-6 p-4 rounded-xl bg-amber-50 border border-amber-200 text-center">
+<p class="text-amber-900 font-medium">A need was met. A little more light in New Kensington.</p></div>`;
+    }
+    return html(res, `<div class="text-xs uppercase font-medium ${post.type==='need'?'text-sky-700':'text-emerald-700'}">${post.type} · ${esc(post.category||'')}</div>
+<p class="mt-2 whitespace-pre-wrap">${esc(post.body)}</p>
+<p class="mt-3 text-sm text-stone-500">${esc(author?.name)} · ${esc(post.location)} · ${esc(post.urgency||'')}</p>
+${post.safetyNote ? `<p class="mt-3 text-sm bg-amber-50 border border-amber-200 rounded-lg p-3">${esc(post.safetyNote)}</p>` : ''}
+${matchHtml}${ownerActions}
+<a href="/home" class="inline-block mt-6 text-sm text-amber-800">← Home</a>`);
+  }
+
+  if (path.match(/^\/post\/[a-f0-9]+\/met$/) && method === 'POST') {
+    const id = path.split('/')[2];
+    const post = posts.find(p => p.id === id && p.authorId === user.id);
+    if (post) {
+      post.status = 'met';
+      lightEvents.push({ id: uid(), postId: post.id, at: now() });
+    }
+    return redirect(res, '/post/' + id);
+  }
+
+  if (path === '/connect' && method === 'POST') {
+    const b = await parseBody(req);
+    let conn = connections.find(c => c.needId === b.needId && c.offerId === b.offerId);
+    if (!conn) {
+      conn = { id: uid(), needId: b.needId, offerId: b.offerId, interested: [user.id], status: 'pending', createdAt: now() };
+      connections.push(conn);
+    } else if (!conn.interested.includes(user.id)) {
+      conn.interested.push(user.id);
+      if (conn.interested.length >= 2) conn.status = 'active';
+    }
+    const back = posts.find(p => p.id === b.needId || p.id === b.offerId);
+    return redirect(res, '/post/' + (back?.id || ''));
+  }
+
+  if (path === '/connect/confirm' && method === 'POST') {
+    const b = await parseBody(req);
+    const conn = connections.find(c => c.id === b.connId);
+    if (conn && !conn.interested.includes(user.id)) conn.interested.push(user.id);
+    if (conn && conn.interested.length >= 2) conn.status = 'active';
+    return redirect(res, conn ? '/chat/' + conn.id : '/home');
+  }
+
+  if (path.match(/^\/chat\/[a-f0-9]+$/) && method === 'GET') {
+    const id = path.split('/')[2];
+    const conn = connections.find(c => c.id === id && c.status === 'active');
+    if (!conn) return html(res, '<p>Conversation not found or not yet connected.</p><a href="/home">Home</a>');
+    const thread = messages.filter(m => m.connId === id);
+    const msgs = thread.map(m => {
+      const who = users.find(u => u.id === m.fromId);
+      const mine = m.fromId === user.id;
+      return `<div class="mb-2 ${mine?'text-right':''}"><span class="inline-block rounded-lg px-3 py-2 text-sm ${mine?'bg-amber-100':'bg-stone-200'}">${esc(m.body)}</span>
+<div class="text-xs text-stone-400 mt-0.5">${esc(who?.name||'')}</div></div>`;
+    }).join('');
+    return html(res, `<h1 class="text-lg font-semibold mb-4">Private conversation</h1>
+<div class="border rounded-xl p-4 bg-white min-h-[200px] mb-4">${msgs || '<p class="text-sm text-stone-400">No messages yet. Say hello.</p>'}</div>
+<form method="POST" action="/chat/${id}" class="flex gap-2">
+<input name="body" required class="flex-1 border rounded-lg px-3 py-2" placeholder="Write a message…"/>
+<button class="bg-amber-700 text-white px-4 py-2 rounded-lg">Send</button>
+</form>
+<a href="/home" class="inline-block mt-4 text-sm text-amber-800">← Home</a>`);
+  }
+  if (path.match(/^\/chat\/[a-f0-9]+$/) && method === 'POST') {
+    const id = path.split('/')[2];
+    const conn = connections.find(c => c.id === id && c.status === 'active');
+    if (!conn) return redirect(res, '/home');
+    const b = await parseBody(req);
+    if (b.body) messages.push({ id: uid(), connId: id, fromId: user.id, body: b.body.trim(), at: now() });
+    return redirect(res, '/chat/' + id);
+  }
+
+  if (path === '/our-light') {
+    const met = posts.filter(p => p.status === 'met').length;
+    const openNeeds = posts.filter(p => p.type === 'need' && p.status === 'open').length;
+    const openOffers = posts.filter(p => p.type === 'offer' && p.status === 'open').length;
+    return html(res, `<h1 class="text-xl font-semibold mb-2">Our Light</h1>
+<p class="text-sm text-stone-600 mb-6">A shared picture of neighbors helping neighbors in New Kensington. No rankings — just collective light.</p>
+<div class="grid grid-cols-3 gap-3 text-center mb-8">
+<div class="border rounded-xl p-4 bg-amber-50"><div class="text-2xl font-semibold text-amber-800">${met}</div><div class="text-xs text-stone-500 mt-1">Needs met</div></div>
+<div class="border rounded-xl p-4 bg-white"><div class="text-2xl font-semibold">${openNeeds}</div><div class="text-xs text-stone-500 mt-1">Open needs</div></div>
+<div class="border rounded-xl p-4 bg-white"><div class="text-2xl font-semibold">${openOffers}</div><div class="text-xs text-stone-500 mt-1">Open offers</div></div>
+</div>
+<div class="border rounded-xl p-6 bg-stone-900 text-amber-100 text-center">
+<p class="text-sm opacity-80">Stylized map of New Kensington</p>
+<p class="mt-3 text-lg">The more we show up for each other,<br/>the more light pushes back the dark.</p>
+</div>
+<a href="/home" class="inline-block mt-6 text-sm text-amber-800">← Home</a>`);
+  }
+
+  html(res, '<p>Not found.</p><a href="/">Home</a>', 404);
+}
+
+const server = http.createServer((req, res) => {
+  handler(req, res).catch(err => {
+    console.error(err);
+    res.writeHead(500); res.end('Server error');
+  });
+});
+server.listen(PORT, '0.0.0.0', () => {
+  console.log('The Table running on port ' + PORT);
+});
